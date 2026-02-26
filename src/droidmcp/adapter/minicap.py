@@ -1,0 +1,233 @@
+import logging
+import os
+import socket
+import subprocess
+import time
+from datetime import datetime
+from .adapter import Adapter
+
+MINICAP_REMOTE_ADDR = "localabstract:minicap"
+ROTATION_CHECK_INTERVAL_S = 1
+
+
+class MinicapException(Exception):
+    pass
+
+
+def _get_resource_path(subpath):
+    from importlib.resources import files
+    return str(files("droidmcp") / "resources" / subpath)
+
+
+class Minicap(Adapter):
+    """
+    A connection with target device through minicap for fast screenshots.
+    """
+    def __init__(self, device=None):
+        self.logger = logging.getLogger(self.__class__.__name__)
+        self.host = "localhost"
+        self.device = device
+        self.port = self.device.get_random_port()
+        self.remote_minicap_path = "/data/local/tmp/minicap-devel"
+        self.sock = None
+        self.connected = False
+        self.minicap_process = None
+        self.banner = None
+        self.width = -1
+        self.height = -1
+        self.orientation = -1
+        self.last_screen = None
+        self.last_screen_time = None
+        self.last_rotation_check_time = datetime.now()
+
+    def set_up(self):
+        device = self.device
+        try:
+            minicap_files = device.adb.shell("ls %s 2>/dev/null" % self.remote_minicap_path).split()
+            if "minicap.so" in minicap_files and ("minicap" in minicap_files or "minicap-nopie" in minicap_files):
+                self.logger.debug("minicap was already installed.")
+                return
+        except Exception:
+            pass
+
+        if device is not None:
+            local_minicap_path = _get_resource_path("minicap")
+            try:
+                device.adb.shell("mkdir %s" % self.remote_minicap_path)
+            except Exception:
+                pass
+            abi = device.adb.get_property('ro.product.cpu.abi')
+            sdk = device.get_sdk_version()
+            if sdk >= 16:
+                minicap_bin = "minicap"
+            else:
+                minicap_bin = "minicap-nopie"
+            minicap_bin_path = os.path.join(local_minicap_path, 'libs', abi, minicap_bin)
+            device.push_file(local_file=minicap_bin_path, remote_dir=self.remote_minicap_path)
+            minicap_so_path = os.path.join(local_minicap_path, 'jni', 'libs', f'android-{sdk}', abi, 'minicap.so')
+            device.push_file(local_file=minicap_so_path, remote_dir=self.remote_minicap_path)
+            self.logger.debug("minicap installed.")
+
+    def tear_down(self):
+        try:
+            delete_minicap_cmd = "adb -s %s shell rm -r %s" % (self.device.serial, self.remote_minicap_path)
+            p = subprocess.Popen(delete_minicap_cmd.split(), stderr=subprocess.PIPE, stdout=subprocess.PIPE)
+            p.communicate()
+        except Exception:
+            pass
+
+    def connect(self):
+        device = self.device
+        display = device.get_display_info(refresh=True)
+        if 'width' not in display or 'height' not in display or 'orientation' not in display:
+            self.logger.warning("Cannot get the size of current device.")
+            return
+        w = display['width']
+        h = display['height']
+        if w > h:
+            temp = w
+            w = h
+            h = temp
+        o = display['orientation'] * 90
+        self.width = w
+        self.height = h
+        self.orientation = o
+
+        size_opt = "%dx%d@%dx%d/%d" % (w, h, w, h, o)
+        grant_minicap_perm_cmd = "adb -s %s shell chmod -R a+x %s" % \
+                                 (device.serial, self.remote_minicap_path)
+        start_minicap_cmd = "adb -s %s shell LD_LIBRARY_PATH=%s %s/minicap -P %s" % \
+                            (device.serial, self.remote_minicap_path, self.remote_minicap_path, size_opt)
+        self.logger.debug("starting minicap: " + start_minicap_cmd)
+
+        p = subprocess.Popen(grant_minicap_perm_cmd.split(), stderr=subprocess.PIPE, stdout=subprocess.PIPE)
+        p.communicate()
+
+        self.minicap_process = subprocess.Popen(start_minicap_cmd.split(),
+                                                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        time.sleep(2)
+        self.logger.debug("minicap started.")
+
+        try:
+            forward_cmd = "adb -s %s forward tcp:%d %s" % (device.serial, self.port, MINICAP_REMOTE_ADDR)
+            subprocess.check_call(forward_cmd.split())
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self.sock.connect((self.host, self.port))
+            import threading
+            listen_thread = threading.Thread(target=self.listen_messages)
+            listen_thread.start()
+        except socket.error as e:
+            self.connected = False
+            self.logger.warning(e)
+            raise MinicapException()
+
+    def listen_messages(self):
+        self.logger.debug("start listening minicap images ...")
+        CHUNK_SIZE = 4096
+
+        readBannerBytes = 0
+        bannerLength = 2
+        readFrameBytes = 0
+        frameBodyLength = 0
+        frameBody = bytearray()
+        banner = {
+            "version": 0, "length": 0, "pid": 0,
+            "realWidth": 0, "realHeight": 0,
+            "virtualWidth": 0, "virtualHeight": 0,
+            "orientation": 0, "quirks": 0,
+        }
+
+        self.connected = True
+        while self.connected:
+            chunk = bytearray(self.sock.recv(CHUNK_SIZE))
+            if not chunk:
+                continue
+            chunk_len = len(chunk)
+            cursor = 0
+            while cursor < chunk_len and self.connected:
+                if readBannerBytes < bannerLength:
+                    if readBannerBytes == 0:
+                        banner['version'] = chunk[cursor]
+                    elif readBannerBytes == 1:
+                        banner['length'] = bannerLength = chunk[cursor]
+                    elif 2 <= readBannerBytes <= 5:
+                        banner['pid'] += (chunk[cursor] << ((readBannerBytes - 2) * 8))
+                    elif 6 <= readBannerBytes <= 9:
+                        banner['realWidth'] += (chunk[cursor] << ((readBannerBytes - 6) * 8))
+                    elif 10 <= readBannerBytes <= 13:
+                        banner['realHeight'] += (chunk[cursor] << ((readBannerBytes - 10) * 8))
+                    elif 14 <= readBannerBytes <= 17:
+                        banner['virtualWidth'] += (chunk[cursor] << ((readBannerBytes - 14) * 8))
+                    elif 18 <= readBannerBytes <= 21:
+                        banner['virtualHeight'] += (chunk[cursor] << ((readBannerBytes - 18) * 8))
+                    elif readBannerBytes == 22:
+                        banner['orientation'] += chunk[cursor] * 90
+                    elif readBannerBytes == 23:
+                        banner['quirks'] = chunk[cursor]
+                    cursor += 1
+                    readBannerBytes += 1
+                    if readBannerBytes == bannerLength:
+                        self.banner = banner
+                        self.logger.debug("minicap initialized: %s" % banner)
+                elif readFrameBytes < 4:
+                    frameBodyLength += (chunk[cursor] << (readFrameBytes * 8))
+                    cursor += 1
+                    readFrameBytes += 1
+                else:
+                    if chunk_len - cursor >= frameBodyLength:
+                        frameBody += chunk[cursor: cursor + frameBodyLength]
+                        self.handle_image(frameBody)
+                        cursor += frameBodyLength
+                        frameBodyLength = readFrameBytes = 0
+                        frameBody = bytearray()
+                    else:
+                        frameBody += chunk[cursor:]
+                        frameBodyLength -= chunk_len - cursor
+                        readFrameBytes += chunk_len - cursor
+                        cursor = chunk_len
+        self.logger.info("Minicap disconnected")
+
+    def handle_image(self, frameBody):
+        if frameBody[0] != 0xFF or frameBody[1] != 0xD8:
+            self.logger.warning("Frame body does not start with JPG header")
+        self.last_screen = bytes(frameBody)
+        self.last_screen_time = datetime.now()
+        self.logger.debug("Received an image at %s" % self.last_screen_time)
+        self.check_rotation()
+
+    def check_rotation(self):
+        current_time = datetime.now()
+        if (current_time - self.last_rotation_check_time).total_seconds() < ROTATION_CHECK_INTERVAL_S:
+            return
+        display = self.device.get_display_info(refresh=True)
+        if 'orientation' in display:
+            cur_orientation = display['orientation'] * 90
+            if cur_orientation != self.orientation:
+                self.device.handle_rotation()
+        self.last_rotation_check_time = current_time
+
+    def check_connectivity(self):
+        if not self.connected:
+            return False
+        if self.last_screen_time is None:
+            return False
+        return True
+
+    def disconnect(self):
+        self.connected = False
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except Exception as e:
+                self.logger.debug("Error closing socket: %s", e)
+        if self.minicap_process is not None:
+            try:
+                self.minicap_process.terminate()
+            except Exception as e:
+                self.logger.debug("Error terminating minicap: %s", e)
+        try:
+            forward_remove_cmd = "adb -s %s forward --remove tcp:%d" % (self.device.serial, self.port)
+            p = subprocess.Popen(forward_remove_cmd.split(), stderr=subprocess.PIPE, stdout=subprocess.PIPE)
+            p.communicate()
+        except Exception as e:
+            self.logger.debug("Error removing forward: %s", e)

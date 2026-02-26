@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "droidmcp"
+version = "0.1.0"
+description = "MCP server exposing Android device interaction via droidbot adapters"
+requires-python = ">=3.10"
+dependencies = ["mcp[cli]"]
+
+[project.scripts]
+droidmcp = "droidmcp.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+droidmcp = ["resources/**/*"]
