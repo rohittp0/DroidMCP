@@ -7,6 +7,7 @@ import struct
 import copy
 import traceback
 from .adapter import Adapter
+from ..constants import COMMAND_TIMEOUT_SEC
 
 DROIDBOT_APP_REMOTE_ADDR = "tcp:7336"
 DROIDBOT_APP_PACKAGE = "io.github.ylimit.droidbotapp"
@@ -80,7 +81,7 @@ class DroidBotAppConn(Adapter):
         try:
             serial_cmd = "" if self.device is None else "-s " + self.device.serial
             forward_cmd = "adb %s forward tcp:%d %s" % (serial_cmd, self.port, DROIDBOT_APP_REMOTE_ADDR)
-            subprocess.check_call(forward_cmd.split())
+            subprocess.check_call(forward_cmd.split(), timeout=COMMAND_TIMEOUT_SEC)
             self.sock.connect((self.host, self.port))
             import threading
             listen_thread = threading.Thread(target=self.listen_messages)
@@ -159,7 +160,11 @@ class DroidBotAppConn(Adapter):
         try:
             forward_remove_cmd = "adb -s %s forward --remove tcp:%d" % (self.device.serial, self.port)
             p = subprocess.Popen(forward_remove_cmd.split(), stderr=subprocess.PIPE, stdout=subprocess.PIPE)
-            p.communicate()
+            try:
+                p.communicate(timeout=COMMAND_TIMEOUT_SEC)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.communicate()
         except Exception as e:
             self.logger.debug("Error removing forward: %s", e)
         self.__can_wait = False

@@ -4,6 +4,7 @@ import re
 import time
 from shlex import quote
 from .adapter import Adapter
+from ..constants import COMMAND_TIMEOUT_SEC
 
 
 class ADBException(Exception):
@@ -40,7 +41,7 @@ class ADB(Adapter):
         args += extra_args
 
         self.logger.debug('command: %s', args)
-        r = subprocess.check_output(args).strip()
+        r = subprocess.check_output(args, timeout=COMMAND_TIMEOUT_SEC).strip()
         if not isinstance(r, str):
             r = r.decode()
         self.logger.debug('return: %s', r)
@@ -169,7 +170,8 @@ class ADB(Adapter):
             "('enabled_accessibility_services','" + service_name + "'), "
             "('accessibility_enabled','1'), "
             "('touch_exploration_granted_accessibility_services','" + service_name + "'), "
-            "('touch_exploration_enabled','1')\\\";\"", shell=True)
+            "('touch_exploration_enabled','1')\\\";\"", shell=True,
+            timeout=COMMAND_TIMEOUT_SEC)
         self.shell("stop")
         time.sleep(1)
         self.shell("start")

@@ -5,6 +5,7 @@ import subprocess
 import time
 from datetime import datetime
 from .adapter import Adapter
+from ..constants import COMMAND_TIMEOUT_SEC
 
 MINICAP_REMOTE_ADDR = "localabstract:minicap"
 ROTATION_CHECK_INTERVAL_S = 1
@@ -72,7 +73,11 @@ class Minicap(Adapter):
         try:
             delete_minicap_cmd = "adb -s %s shell rm -r %s" % (self.device.serial, self.remote_minicap_path)
             p = subprocess.Popen(delete_minicap_cmd.split(), stderr=subprocess.PIPE, stdout=subprocess.PIPE)
-            p.communicate()
+            try:
+                p.communicate(timeout=COMMAND_TIMEOUT_SEC)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.communicate()
         except Exception:
             pass
 
@@ -101,7 +106,12 @@ class Minicap(Adapter):
         self.logger.debug("starting minicap: " + start_minicap_cmd)
 
         p = subprocess.Popen(grant_minicap_perm_cmd.split(), stderr=subprocess.PIPE, stdout=subprocess.PIPE)
-        p.communicate()
+        try:
+            p.communicate(timeout=COMMAND_TIMEOUT_SEC)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.communicate()
+            raise
 
         self.minicap_process = subprocess.Popen(start_minicap_cmd.split(),
                                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -110,7 +120,7 @@ class Minicap(Adapter):
 
         try:
             forward_cmd = "adb -s %s forward tcp:%d %s" % (device.serial, self.port, MINICAP_REMOTE_ADDR)
-            subprocess.check_call(forward_cmd.split())
+            subprocess.check_call(forward_cmd.split(), timeout=COMMAND_TIMEOUT_SEC)
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self.sock.connect((self.host, self.port))
             import threading
@@ -228,6 +238,10 @@ class Minicap(Adapter):
         try:
             forward_remove_cmd = "adb -s %s forward --remove tcp:%d" % (self.device.serial, self.port)
             p = subprocess.Popen(forward_remove_cmd.split(), stderr=subprocess.PIPE, stdout=subprocess.PIPE)
-            p.communicate()
+            try:
+                p.communicate(timeout=COMMAND_TIMEOUT_SEC)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.communicate()
         except Exception as e:
             self.logger.debug("Error removing forward: %s", e)

@@ -3,6 +3,7 @@ import logging
 import time
 import subprocess
 from .adapter import Adapter
+from ..constants import COMMAND_TIMEOUT_SEC
 
 
 class ProcessMonitor(Adapter):
@@ -39,10 +40,10 @@ class ProcessMonitor(Adapter):
                 ps_cmd = ["adb", "shell", "ps"]
 
             try:
-                ps_out = subprocess.check_output(ps_cmd)
+                ps_out = subprocess.check_output(ps_cmd, timeout=COMMAND_TIMEOUT_SEC)
                 if not isinstance(ps_out, str):
                     ps_out = ps_out.decode()
-            except subprocess.CalledProcessError:
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 time.sleep(1)
                 continue
 

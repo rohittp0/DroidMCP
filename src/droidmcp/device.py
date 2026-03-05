@@ -11,6 +11,7 @@ import subprocess
 import socket
 import time
 
+from .constants import COMMAND_TIMEOUT_SEC
 from .adapter.adb import ADB
 from .adapter.droidbot_app import DroidBotAppConn
 from .adapter.logcat import Logcat
@@ -97,7 +98,7 @@ class Device(object):
         self.logger.info("waiting for device")
         try:
             subprocess.check_call(["adb", "-s", self.serial, "wait-for-device"],
-                                  timeout=30)
+                                  timeout=COMMAND_TIMEOUT_SEC)
         except Exception:
             self.logger.warning("error waiting for device")
 
@@ -353,7 +354,8 @@ class Device(object):
         if grant_perm and self.get_sdk_version() >= 23:
             install_cmd.append("-g")
         install_cmd.append(apk_path)
-        result = subprocess.run(install_cmd, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(
+            install_cmd, capture_output=True, text=True, timeout=COMMAND_TIMEOUT_SEC)
         if result.returncode != 0:
             raise RuntimeError("Install failed: %s" % result.stderr)
         self.logger.info("App installed from: %s" % apk_path)
@@ -362,7 +364,7 @@ class Device(object):
         if package_name in self.adb.get_installed_apps():
             result = subprocess.run(
                 ["adb", "-s", self.serial, "uninstall", package_name],
-                capture_output=True, text=True, timeout=60)
+                capture_output=True, text=True, timeout=COMMAND_TIMEOUT_SEC)
             if result.returncode != 0:
                 raise RuntimeError("Uninstall failed: %s" % result.stderr)
 
@@ -414,7 +416,7 @@ class Device(object):
         try:
             result = subprocess.run(
                 ["adb", "-s", self.serial, "exec-out", "screencap", "-p"],
-                capture_output=True, timeout=10)
+                capture_output=True, timeout=COMMAND_TIMEOUT_SEC)
             if result.returncode == 0 and len(result.stdout) > 0:
                 return result.stdout, "png"
         except Exception as e:
